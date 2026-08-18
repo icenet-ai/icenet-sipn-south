@@ -102,8 +102,9 @@ class TestComputeBinnedSeaIceArea:
         assert result.sizes[bin_dim] == 36
 
     def test_negative_longitude_wraps_into_final_bin(self, sia):
-        # lon=-5 must convert to 355 (the [350, 360) bin), not be dropped or
-        # placed in the [0, 10) bin by an off-by-one in the wraparound
+        # lon=-5 must convert to 355 (the (350, 360] bin -- pandas/xarray bins
+        # are right-closed by default, confirmed via pd.cut), not be dropped
+        # or placed in the (0, 10] bin by an off-by-one in the wraparound
         # (`lon_360[lon_360 < 0] += 360`).
         sic = xr.DataArray(
             np.array([[1.0]]),
@@ -114,7 +115,7 @@ class TestComputeBinnedSeaIceArea:
         bin_dim = [d for d in result.dims if d.startswith("lon_360")][0]
         totals = result.sum(dim=[d for d in result.dims if d != bin_dim])
         nonzero_bins = np.flatnonzero(~np.isnan(totals.values) & (totals.values != 0))
-        assert list(nonzero_bins) == [35]  # bin index 35 == [350, 360)
+        assert list(nonzero_bins) == [35]  # bin index 35 == (350, 360]
 
     def test_positive_longitude_is_unaffected_by_wraparound(self, sia):
         # A cell already in 0-360 form (e.g. lon=45, bin index 4) should land
@@ -128,4 +129,4 @@ class TestComputeBinnedSeaIceArea:
         bin_dim = [d for d in result.dims if d.startswith("lon_360")][0]
         totals = result.sum(dim=[d for d in result.dims if d != bin_dim])
         nonzero_bins = np.flatnonzero(~np.isnan(totals.values) & (totals.values != 0))
-        assert list(nonzero_bins) == [4]  # bin index 4 == [40, 50)
+        assert list(nonzero_bins) == [4]  # bin index 4 == (40, 50]
