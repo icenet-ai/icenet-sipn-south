@@ -5,23 +5,31 @@
 # which has the prediction output netCDF generated prior to being run
 # under './icenet-pipeline/results/forecasts'
 
+# Required attribution written into every SIPN submission filename. Supplying a
+# value does not establish submission authority for a group or institution.
+export GROUP_NAME=${1:?"Usage: $0 GROUP_NAME YEAR_START YEAR_END [DIAGNOSTICS] [METHOD] [FORECAST_LEADTIME]"}
 # Start year to process
-export YEAR_START=${1}
+export YEAR_START=${2:?"YEAR_START is required"}
 # End year to process
-export YEAR_END=${2}
+export YEAR_END=${3:?"YEAR_END is required"}
 # Which SIPN South Diagnostics to generate (comma separated), Options: 1,2,3
-export DIAGNOSTICS=${3:-"1,2,3"}
+export DIAGNOSTICS=${4:-"1,2,3"}
 # Whether to use SIC mean or process individual ensemble SIC forecast predictions.
-export METHOD=${4:-"ensemble"}
-# SIPN South only requires 90 day leadtime, should we process a different leadtime?
-# IceNet outputs a 93 day leadtime forecast by default
-export FORECAST_LEADTIME=${5:-"90"}
+export METHOD=${5:-"ensemble"}
+# Optional explicit leadtime. If omitted, the CLI derives the correct 90- or
+# 91-day December-to-February window from each forecast year.
+export FORECAST_LEADTIME=${6:-}
+
+LEADTIME_ARGS=()
+if [[ -n "${FORECAST_LEADTIME}" ]]; then
+    LEADTIME_ARGS=(-fl "${FORECAST_LEADTIME}")
+fi
 
 # Loop through and generate diagnostics for specified years
 for ((i=$YEAR_START;i<=$YEAR_END;i++))
 do
     YEAR=$i
     echo Processing ${YEAR}
-    icenet_sipnsouth_diagnostics ./icenet-pipeline fc.${YEAR}-11-30_south ${YEAR}-11-30 -d ${DIAGNOSTICS} -m ${METHOD} -fl ${FORECAST_LEADTIME}
-    #icenet_sipnsouth_diagnostics ./icenet-pipeline fc.${YEAR}-11-30_south ${YEAR}-11-30 -d ${DIAGNOSTICS} -p -m ${METHOD} -fl ${FORECAST_LEADTIME}
+    icenet_sipnsouth_diagnostics ./icenet-pipeline fc.${YEAR}-11-30_south ${YEAR}-11-30 --group-name "${GROUP_NAME}" -d "${DIAGNOSTICS}" -m "${METHOD}" "${LEADTIME_ARGS[@]}"
+    #icenet_sipnsouth_diagnostics ./icenet-pipeline fc.${YEAR}-11-30_south ${YEAR}-11-30 --group-name "${GROUP_NAME}" -d "${DIAGNOSTICS}" -p -m "${METHOD}" "${LEADTIME_ARGS[@]}"
 done
