@@ -1,19 +1,29 @@
+from __future__ import annotations
+
 import datetime as dt
 import logging
 import os
+from numbers import Integral
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import xarray as xr
 from icenet.data.sic.mask import Masks
 from icenet.plotting.utils import get_obs_da
-from icenet.process.predict import get_refcube, get_refsic
+from icenet.process.predict import get_refsic
 
 from icenet_sipn_south.cli import diagnostic_args
 
 from ..process.icenet import IceNetForecastLoader
 from .sea_ice_area import SeaIceArea
+from .sipn_contract import (
+    build_diagnostic_3_dataset,
+    sipn_south_daily_window,
+    validate_diagnostic_3_dataset,
+    validate_forecast_id,
+    validate_group_name,
+    validate_sipn_south_forecast_period,
+)
 
 
 class SIPNSouthOutputs(
@@ -26,12 +36,12 @@ class SIPNSouthOutputs(
         self,
         prediction_pipeline_path: str,
         prediction_name: str,
-        forecast_init_date: dt.date,
-        forecast_leadtime: int = None,
+        forecast_init_date: str,
+        forecast_leadtime: int | None = None,
         hemisphere: str = "south",
         get_obs: bool = False,
         plot: bool = False,
-        group_name: str = "BAS",
+        group_name: str | None = None,
     ) -> None:
         r"""
         Initialise SIPNSouthOutputs instance for IceNet (with daily averaging).
@@ -45,8 +55,8 @@ class SIPNSouthOutputs(
             prediction_pipeline_path: Path to the `icenet-pipeline` instance with predictions.
             prediction_name: Name of the prediction output file (without extension).
             forecast_init_date: Date when the forecast was initialised (format: YYYY-MM-DD).
-            forecast_leadtime: Forecast lead time in days. If not provided, it will be determined
-                from the maximum lead time available in the input data.
+            forecast_leadtime: Forecast lead time in days. If not provided, it is derived from
+                the SIPN South calendar window (90 days, or 91 days for a leap-year February).
             hemisphere (optional): Hemisphere for which the forecast is generated ("north" or "south").
                                    This class is meant for use with Southern hemisphere.
                                    Defaults to "south".
@@ -55,8 +65,9 @@ class SIPNSouthOutputs(
             plot (optional): Whether to generate plots of Sea Ice Area (SIA) and Sea Ice Prediction Network
                              (SIPN) results.
                              Default is False.
-            group_name (optional): Name of the submission group for SIPN.
-                                   Default is "BAS".
+            group_name: Explicit, filename-safe attribution for the participating SIPN group
+                or individual. Passing a name does not by itself establish authority to submit
+                on behalf of that entity.
 
         Raises:
             Exception: If an invalid hemisphere is specified.
@@ -65,7 +76,7 @@ class SIPNSouthOutputs(
         self.south = False
         self.hemisphere = hemisphere
         self.plot = plot
-        self.group_name = group_name
+        self.group_name = validate_group_name(group_name)
         if hemisphere.casefold() == "north":
             self.north = True
         elif hemisphere.casefold() == "south":
@@ -75,31 +86,29 @@ class SIPNSouthOutputs(
                 "Incorrect hemisphere specified, should be `north` or `south`"
             )
 
-        self.forecast_init_date = forecast_init_date
-        self.forecast_init_date_dt = dt.date(
-            *list(map(int, self.forecast_init_date.split("-")))
+        self.forecast_init_date_dt = pd.Timestamp(forecast_init_date).date()
+        self.forecast_init_date = self.forecast_init_date_dt.isoformat()
+        expected_times = sipn_south_daily_window(self.forecast_init_date_dt)
+        self.forecast_leadtime = (
+            forecast_leadtime if forecast_leadtime is not None else len(expected_times)
         )
+        if isinstance(self.forecast_leadtime, bool) or not isinstance(
+            self.forecast_leadtime, Integral
+        ):
+            raise ValueError("SIPN forecast lead time must be a whole number of days.")
+        if self.forecast_leadtime < 1:
+            raise ValueError("SIPN forecast lead time must be at least one day.")
 
-        self.forecast_start_date = pd.to_datetime(forecast_init_date) + dt.timedelta(
+        self.forecast_start_date = pd.Timestamp(self.forecast_init_date) + dt.timedelta(
             days=1
         )
-
-        if forecast_leadtime:
-            self.forecast_leadtime = forecast_leadtime
-        else:
-            self.forecast_leadtime = None
+        self.forecast_end_date = pd.Timestamp(self.forecast_init_date) + dt.timedelta(
+            days=int(self.forecast_leadtime)
+        )
+        self.check_forecast_period()
 
         super().__init__(prediction_pipeline_path, prediction_name)
         self.create_ensemble_dataset()
-
-        if forecast_leadtime:
-            self.forecast_end_date = pd.to_datetime(forecast_init_date) + dt.timedelta(
-                days=int(forecast_leadtime)
-            )
-        else:
-            self.forecast_end_date = pd.to_datetime(forecast_init_date) + dt.timedelta(
-                days=int(self.xarr.leadtime.values.max())
-            )
 
         if get_obs:
             try:
@@ -119,9 +128,11 @@ class SIPNSouthOutputs(
                     f"{e}\nObservational data not available for given forecast init date"
                 )
 
-    def check_forecast_period(self):
-        """Used to check that the forecast period is within June-November."""
-        raise NotImplementedError
+    def check_forecast_period(self) -> pd.DatetimeIndex:
+        """Validate and return the December-to-February SIPN South daily window."""
+        return validate_sipn_south_forecast_period(
+            self.forecast_init_date_dt, self.forecast_end_date
+        )
 
     def get_date_range(self):
         r"""
@@ -258,79 +269,21 @@ class SIPNSouthOutputs(
         xarr = self.xarr
 
         ref_sic = xr.open_dataset(get_refsic(north, south))
-        ref_cube = get_refcube(north, south)
         land_mask = Masks(north=north, south=south).get_land_mask()
-        longitude = xarr.lon.values
-        longitude[longitude < 0] += 360
+        expected_times = self.check_forecast_period()
+        proj4 = ref_sic.Lambert_Azimuthal_Grid.attrs["proj4_string"]
 
-        # Sea ice concentration mean (in %)
-        siconc = (
-            xarr.sel(time=self.forecast_init_date)["sic_mean"].transpose(
-                "leadtime", "yc", "xc"
+        def make_dataset(siconc: xr.DataArray) -> xr.Dataset:
+            return build_diagnostic_3_dataset(
+                siconc=siconc,
+                longitude=xarr.lon.data,
+                latitude=xarr.lat.data,
+                xc=xarr.xc.data * 1000.0,
+                yc=xarr.yc.data * 1000.0,
+                land_mask=land_mask,
+                time=expected_times,
+                proj4=proj4,
             )
-            * 100.0
-        )
-
-        # Grid cell area (in m^2)
-        areacello = np.full_like(land_mask, 25 * 25, dtype=float) * 1e6
-
-        # Land-sea mask, percentage of grid cell covered by ocean (in %)
-        sftof = (~land_mask * 100).astype(float)
-
-        diag3_ds_template = xr.Dataset(
-            data_vars=dict(
-                siconc=(
-                    ("time", "yc", "xc"),
-                    siconc.data,
-                    {"units": "%", "long_name": "Sea-ice area fraction"},
-                ),
-                areacello=(
-                    ("yc", "xc"),
-                    areacello,
-                    {"units": "m2", "long_name": "Ocean Grid-Cell Area"},
-                ),
-                sftof=(
-                    ("yc", "xc"),
-                    sftof,
-                    {"units": "%", "long_name": "Sea Area Fraction"},
-                ),
-                # Lambert_Azimuthal_Grid=ref_sic.Lambert_Azimuthal_Grid,
-            ),
-            coords=dict(
-                time=pd.date_range(
-                    self.forecast_init_date,
-                    end=self.forecast_end_date,
-                    inclusive="right",
-                ),
-                xc=xarr.xc * 1000.0,
-                yc=xarr.yc * 1000.0,
-                latitude=(
-                    ("yc", "xc"),
-                    xarr.lat.data,
-                    {"units": "degrees east", "long_name": "Latitude"},
-                ),
-                longitude=(
-                    ("yc", "xc"),
-                    longitude,
-                    {"units": "degrees north", "long_name": "Longitude"},
-                ),
-            ),
-        )
-
-        diag3_ds_template["xc"].attrs = {
-            "units": "m",
-            "long_name": "x-coordinate in Lambert Azimuthal Equal Area projection",
-        }
-
-        diag3_ds_template["yc"].attrs = {
-            "units": "m",
-            "long_name": "y-coordinate in Lambert Azimuthal Equal Area projection",
-        }
-
-        diag3_ds_template.attrs["projection"] = "Lambert Azimuthal Equal Area"
-        diag3_ds_template.attrs["proj4"] = ref_sic.Lambert_Azimuthal_Grid.attrs[
-            "proj4_string"
-        ]
 
         if method == "ensemble":
             ens_members = xarr.sizes["ensemble"]
@@ -341,8 +294,7 @@ class SIPNSouthOutputs(
                     ].transpose("leadtime", "yc", "xc")
                     * 100.0
                 )
-                xarr_out = diag3_ds_template.copy()
-                xarr_out["siconc"].data = siconc.data
+                xarr_out = make_dataset(siconc)
                 self.save_diagnostic_3(
                     xarr=xarr_out,
                     descr="concentration",
@@ -356,8 +308,7 @@ class SIPNSouthOutputs(
                 )
                 * 100.0
             )
-            xarr_out = diag3_ds_template.copy()
-            xarr_out["siconc"].data = siconc.data
+            xarr_out = make_dataset(siconc)
             self.save_diagnostic_3(
                 xarr=xarr_out,
                 descr="concentration",
@@ -394,11 +345,11 @@ class SIPNSouthOutputs(
         self.make_output_dir(output_dir)
 
         df = sia.to_dataframe()
-        days = df.index.array
         start_date, end_date = self.get_date_range()
+        forecast_id = validate_forecast_id(forecast_id)
 
         file_path = output_dir / Path(
-            f"{self.group_name}_{forecast_id.zfill(3)}_{start_date}-{end_date}_{descr}.txt"
+            f"{self.group_name}_{forecast_id}_{start_date}-{end_date}_{descr}.txt"
         )
         df_sia = df[column_name].to_frame().T
         df_sia_rounded = df_sia.map(lambda x: f"{x:.4f}").astype(float)
@@ -431,11 +382,11 @@ class SIPNSouthOutputs(
         self.make_output_dir(output_dir)
 
         df = sia_binned.transpose("bins", "day").to_dataframe().reset_index()
-        days = df.day
         start_date, end_date = self.get_date_range()
+        forecast_id = validate_forecast_id(forecast_id)
 
         file_path = output_dir / Path(
-            f"{self.group_name}_{forecast_id.zfill(3)}_{start_date}-{end_date}_{descr}.txt"
+            f"{self.group_name}_{forecast_id}_{start_date}-{end_date}_{descr}.txt"
         )
 
         df_pivot = df.pivot(index="bins", columns="day", values=sia_binned.name)
@@ -468,13 +419,17 @@ class SIPNSouthOutputs(
         Returns:
             None
         """
+        expected_times = self.check_forecast_period()
+        validate_diagnostic_3_dataset(xarr, expected_times)
+
         output_dir = self.get_output_dir(output_dir) / Path("netcdf")
         self.make_output_dir(output_dir)
 
         start_date, end_date = self.get_date_range()
+        forecast_id = validate_forecast_id(forecast_id)
 
         file_path = output_dir / Path(
-            f"{self.group_name}_{forecast_id.zfill(3)}_{start_date}-{end_date}_{descr}.nc"
+            f"{self.group_name}_{forecast_id}_{start_date}-{end_date}_{descr}.nc"
         )
 
         compression = dict(zlib=True, complevel=9)
@@ -499,11 +454,11 @@ class SIPNSouthOutputs(
         Returns:
             Path: The output directory path as a Path object.
         """
-        if not output_dir:
+        if output_dir is None:
             start_year = pd.to_datetime(self.forecast_start_date).strftime("%Y")
             end_year = pd.to_datetime(self.forecast_end_date).strftime("%Y")
             output_dir = Path(f"outputs/{start_year}-{end_year}")
-        return output_dir
+        return Path(output_dir)
 
     def make_output_dir(self, output_dir: str):
         r"""
@@ -519,7 +474,7 @@ class SIPNSouthOutputs(
             output_dir.mkdir(parents=True, exist_ok=True)
 
 
-def main():
+def main(argv: list[str] | None = None):
     r"""
     Main entry point for running SIPN diagnostics and generating outputs.
 
@@ -539,10 +494,12 @@ def main():
       - `predict_name`: Name of the prediction dataset (found under `pipeline/results/predict/`,
                         e.g., "fc.2024-11-30_south").
       - `forecast_init_date`: Forecast initialisation date (format: YYYY-MM-DD).
+      - `--group-name`: Required output attribution for the participating group or individual.
       - `--diagnostics` (optional): Comma-separated list of diagnostics to run (e.g., "1,2,3" for all three).
-      - `--forecast_leadtime` (optional): Forecast lead time in days. Only used if hindcasting.
+      - `--forecast_leadtime` (optional): Forecast lead time in days. Defaults to the calendar-derived
+        1 December through final-February SIPN South submission window.
       - `--get_obs` (optional): Set to True if downloading observational data is required.
-      - `--method` (optional): Method used for diagnostics (default is "mean").
+      - `--method` (optional): Method used for diagnostics (default is "ensemble").
       - `--plot` (optional): Set to True if generating diagnostic plots is desired.
 
     Notes:
@@ -551,12 +508,13 @@ def main():
       - This function initialises a `SIPNSouthOutputs` object with the provided configuration
         and runs the specified diagnostics by calling the corresponding methods on this object.
     """
-    args = diagnostic_args()
+    args = diagnostic_args(argv)
 
     pipeline_path = Path(args.pipeline_path)
     if not pipeline_path.exists():
         raise ValueError(
-            "Please define valid path to IceNet pipeline root directory.\n{args.pipeline_path} does not exist"
+            "Please define valid path to IceNet pipeline root directory.\n"
+            f"{args.pipeline_path} does not exist"
         )
 
     prediction = SIPNSouthOutputs(
@@ -568,6 +526,7 @@ def main():
         get_obs=args.get_obs,  # Set to False if not hindcasting or OSI-SAF
         # observational data not already downloaded
         plot=args.plot,
+        group_name=args.group_name,
     )
 
     if "1" in args.diagnostics:

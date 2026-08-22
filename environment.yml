@@ -14,7 +14,13 @@ dependencies:
   - netcdf4=1.6.0
   - pip
   - python<3.12
-  - "tensorflow<2.16=cpu*"
   - pip:
+      # conda-forge no longer publishes a compatible current Windows TensorFlow
+      # build.  Keep TensorFlow and TFP compatible when pip resolves IceNet.
+      - "tensorflow<2.16"
+      - "tensorflow-probability==0.23.0"
+      # Required by copernicusmarine 2.3.0; IceNet's unconstrained dependency
+      # would otherwise resolve to a newer incompatible Click release.
+      - "click==8.2.1"
       - ecmwflibs
       - icenet @ git+https://github.com/icenet-ai/icenet@9d9f615eed0b814a926bc0acff59c94202998e71
