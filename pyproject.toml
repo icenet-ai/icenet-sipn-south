@@ -39,11 +39,13 @@ classifiers = [
 icenet_sipnsouth_diagnostics = "icenet_sipn_south.metrics.sipn_outputs:main"
 
 [tool.setuptools]
-py-modules = ["icenet_sipn_south"]
+
+[tool.setuptools.packages.find]
+include = ["icenet_sipn_south*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "icenet_sipn_south.__version__"}
-readme = {file = ["README.md"]}
+readme = {file = ["README.md"], content-type = "text/markdown"}
 
 [project.optional-dependencies]
 dev = [
