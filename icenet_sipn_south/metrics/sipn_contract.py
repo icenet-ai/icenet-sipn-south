@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-
 _UNSAFE_GROUP_NAME_CHARS = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
 _SIPN_REQUIRED_DATA_VARS = frozenset({"siconc", "areacello", "sftof"})
 

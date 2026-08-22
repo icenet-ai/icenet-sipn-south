@@ -1,9 +1,10 @@
+from __future__ import annotations
+
 import argparse
 import datetime as dt
 import re
 
 from icenet_sipn_south.metrics.sipn_contract import validate_group_name
-
 
 _VALID_DIAGNOSTICS = frozenset({"1", "2", "3"})
 

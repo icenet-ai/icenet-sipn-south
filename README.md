@@ -2,7 +2,11 @@
 
 Welcome to the IceNet SIPN South Diagnostics Generator. This Python-based project is designed to compute and visualise various [diagnostics as per the SIPN South call for contribution](https://fmassonn.github.io/sipn-south.github.io/doc/2024-2025/SIPNSouth_2024-2025_call.pdf). It covers. It can take either individual ensemble member Sea Ice Concentration or the mean and compute the necessary diagnostics for submission to SIPN South. The primary goal of this tool is to provide an easy-to-use interface for generating the diagnostic outputs in the required format for submission to [SIPN South](https://fmassonn.github.io/sipn-south.github.io/).
 
-This has only been tested on a Linux x86 system.
+This project is intended for the IceNet Linux/HPC workflow. Its installation,
+distribution build, CLI startup, and synthetic NetCDF regression suite are also
+verified on Windows x86-64 with Python 3.10 and 3.11. Running a real submission
+still requires an authorised IceNet pipeline, prediction output, and reference
+data; see [Run a real diagnostic](#run-a-real-diagnostic) below.
 
 ## Table of Contents
 
@@ -16,13 +20,58 @@ This has only been tested on a Linux x86 system.
 
 ## Installation
 
-To use this tool, first clone the repository and install its dependencies using pip:
+Use the supplied conda-forge environment to install the native NetCDF and
+UDUNITS dependencies required by IceNet/Iris. `micromamba` and `conda` use the
+same `environment.yml`; replace `micromamba` with `conda` if preferred.
 
 ```bash
 git clone https://github.com/icenet-ai/icenet-sipn-south.git
 cd icenet-sipn-south
-pip install -e .[docs]
+micromamba create -y -p ./.venv -f environment.yml
+micromamba run -p ./.venv python -m pip install -e ".[dev]"
 ```
+
+The environment pins a TensorFlow 2.15-compatible TensorFlow Probability
+release and a Click release compatible with `copernicusmarine`.
+
+### Run a real diagnostic
+
+The diagnostic CLI reads an existing IceNet prediction; it does not train a
+model or create a forecast itself. Before running it, provide all of the
+following:
+
+- an authorised IceNet-pipeline root directory;
+- the named prediction under that pipeline's results directory;
+- an initialisation date of 30 November; and
+- a truthful, filename-safe `--group-name` for the actual participating group
+  or individual.
+
+For example:
+
+```bash
+micromamba run -p ./.venv icenet_sipnsouth_diagnostics \
+  /path/to/icenet-pipeline fc.2024-11-30_south 2024-11-30 \
+  --group-name "Example-Group" -d 1,2,3 -m ensemble
+```
+
+The command writes local diagnostic files only. It does not submit anything to
+SIPN South; review generated files and use the organiser's authorised
+submission process separately.
+
+### Test, build, and verify
+
+Run these gates before distributing or submitting outputs:
+
+```bash
+micromamba run -p ./.venv python -m pytest -q
+micromamba run -p ./.venv python -m build
+micromamba run -p ./.venv python -m pip check
+micromamba run -p ./.venv icenet_sipnsouth_diagnostics --help
+```
+
+The regression suite uses synthetic grids and includes a real NetCDF
+write/reopen check for Diagnostic 3. It does not prove that an unprovided
+forecast has the expected grid, masks, or SIPN organiser acceptance.
 
 ## Usage
 

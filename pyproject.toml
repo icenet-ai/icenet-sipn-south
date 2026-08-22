@@ -39,7 +39,9 @@ classifiers = [
 icenet_sipnsouth_diagnostics = "icenet_sipn_south.metrics.sipn_outputs:main"
 
 [tool.setuptools]
-py-modules = ["icenet_sipn_south"]
+
+[tool.setuptools.packages.find]
+include = ["icenet_sipn_south*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "icenet_sipn_south.__version__"}
