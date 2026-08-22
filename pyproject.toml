@@ -45,7 +45,7 @@ include = ["icenet_sipn_south*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "icenet_sipn_south.__version__"}
-readme = {file = ["README.md"]}
+readme = {file = ["README.md"], content-type = "text/markdown"}
 
 [project.optional-dependencies]
 dev = [
