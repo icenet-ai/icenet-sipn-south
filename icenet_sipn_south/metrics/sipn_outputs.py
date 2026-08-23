@@ -401,8 +401,15 @@ class SIPNSouthOutputs(
             f"{self.group_name}_{forecast_id.zfill(3)}_{start_date}-{end_date}_{descr}.txt"
         )
         df_sia = df[column_name].to_frame().T
-        df_sia_rounded = df_sia.map(lambda x: f"{x:.4f}").astype(float)
-        df_sia_rounded.to_csv(file_path, index=False, header=False)
+        # Per the SIPN South submission spec, values must be rounded to four
+        # decimal digits with trailing zeroes included (e.g. "1.0000", not
+        # "1.0"). Formatting to a string and then casting back to float (the
+        # previous approach) discards that formatting, since floats don't
+        # carry trailing zeroes -- to_csv would then re-stringify the float
+        # and lose them again. Keeping the column as float and letting
+        # `to_csv` apply `float_format` performs the rounding and the
+        # zero-padded formatting in a single step, directly on write.
+        df_sia.to_csv(file_path, index=False, header=False, float_format="%.4f")
 
     def save_diagnostic_2(
         self,
@@ -440,9 +447,15 @@ class SIPNSouthOutputs(
 
         df_pivot = df.pivot(index="bins", columns="day", values=sia_binned.name)
 
-        # Round values as required
-        df_pivot = df_pivot.map(lambda x: f"{x:.4f}").astype(float)
-        df_pivot.to_csv(file_path, index=False, header=False)
+        # Per the SIPN South submission spec, values must be rounded to four
+        # decimal digits with trailing zeroes included (e.g. "1.0000", not
+        # "1.0"). Formatting to a string and then casting back to float (the
+        # previous approach) discards that formatting, since floats don't
+        # carry trailing zeroes -- to_csv would then re-stringify the float
+        # and lose them again. Keeping the column as float and letting
+        # `to_csv` apply `float_format` performs the rounding and the
+        # zero-padded formatting in a single step, directly on write.
+        df_pivot.to_csv(file_path, index=False, header=False, float_format="%.4f")
 
     def save_diagnostic_3(
         self,
